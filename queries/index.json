@@ -1,5 +1,33 @@
 [
   {
+    "id": "8f9fbc202f36",
+    "title": "03: Discover actual DeviceEvents action names",
+    "description": "DEFENDER XDR ADVANCED HUNTING Requires: MDE DeviceEvents Historical lab window: adjust for replay. Run this file alone. Local static validation is not portal execution. See Query-Guide.md.",
+    "category": "Endpoint Security",
+    "tags": [
+      "defender"
+    ],
+    "content": "// Source: https://github.com/dkawula/Operations\n// Collected: 2026-11-23\n// KQL Library - https://github.com/sivolko/kql-library\n\nlet StartUtc = datetime(2026-11-11T15:00:00Z);\nlet EndUtc = datetime(2026-11-13T00:00:00Z);\nDeviceEvents\n| where Timestamp between (StartUtc .. EndUtc)\n| extend ShortDevice = tolower(tostring(split(DeviceName, \".\")[0]))\n| where ShortDevice in (\"win11\", \"win11b\", \"dc01\", \"srv01\")\n| summarize Events=count(), Example=take_any(AdditionalFields), FirstSeen=min(Timestamp), LastSeen=max(Timestamp) by DeviceName, ActionType\n| order by DeviceName asc, Events desc",
+    "source_repo": "dkawula/Operations",
+    "source_url": "https://github.com/dkawula/Operations/blob/67f9971de742bff2e347c3a1c0e4f0b339ff9c2a/Techmentor/CRL Orlando 2026/queries/03-discover-actual-deviceevents-action-names.kql",
+    "filename": "03-discover-actual-deviceevents-action-names.kql",
+    "collected_at": "2026-11-23T10:28:11.373747+00:00"
+  },
+  {
+    "id": "429a94bd76c3",
+    "title": "Hunt: accounts authenticating with a logon type they do not normally use.",
+    "description": "A service account that suddenly logs on interactively, or a workstation user appearing with network logons across many servers, is worth a look even when nothing else fires. The query compares a day against the preceding fortnight per account. Tune: Baseline needs to be long enough to cover a monthly batch job, or the first run of one will look like an anomaly every month. Start at 14d and lengthen it if that noise appears.",
+    "category": "Endpoint Security",
+    "tags": [
+      "sentinel"
+    ],
+    "content": "// Source: https://github.com/Metercedes/sentinel-kql-detections\n// Collected: 2026-11-23\n// KQL Library - https://github.com/sivolko/kql-library\n\nlet Baseline = 14d;\nlet Window = 1d;\nlet Known =\n    SecurityEvent\n    | where TimeGenerated between (ago(Baseline) .. ago(Window))\n    | where EventID == 4624\n    | summarize KnownTypes = make_set(LogonTypeName, 20) by TargetAccount;\nSecurityEvent\n| where TimeGenerated > ago(Window)\n| where EventID == 4624\n| summarize\n    Logons = count(),\n    Computers = make_set(Computer, 20),\n    DistinctComputers = dcount(Computer),\n    Sources = make_set(IpAddress, 10),\n    FirstSeen = min(TimeGenerated)\n    by TargetAccount, LogonTypeName\n| join kind=leftouter Known on TargetAccount\n| where isempty(KnownTypes) or not(set_has_element(KnownTypes, LogonTypeName))\n| project FirstSeen, TargetAccount, LogonTypeName, Logons, DistinctComputers, Computers, Sources\n| order by DistinctComputers desc",
+    "source_repo": "Metercedes/sentinel-kql-detections",
+    "source_url": "https://github.com/Metercedes/sentinel-kql-detections/blob/4a680952359e308ca0b57525781792525f761a2a/hunting/securityevent_logon_type_anomaly.kql",
+    "filename": "securityevent_logon_type_anomaly.kql",
+    "collected_at": "2026-11-23T10:28:03.323081+00:00"
+  },
+  {
     "id": "9ed51eacddd9",
     "title": "Data connector required for this query - Windows Security Events via AMA or Security Events via Legacy Agent",
     "description": "Create a summary of interactive and remote interactive (RDP) logons to your Windows devices using the security event logs",

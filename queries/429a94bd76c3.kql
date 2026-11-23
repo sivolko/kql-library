@@ -1,0 +1,25 @@
+// Source: https://github.com/Metercedes/sentinel-kql-detections
+// Collected: 2026-11-23
+// KQL Library - https://github.com/sivolko/kql-library
+
+let Baseline = 14d;
+let Window = 1d;
+let Known =
+    SecurityEvent
+    | where TimeGenerated between (ago(Baseline) .. ago(Window))
+    | where EventID == 4624
+    | summarize KnownTypes = make_set(LogonTypeName, 20) by TargetAccount;
+SecurityEvent
+| where TimeGenerated > ago(Window)
+| where EventID == 4624
+| summarize
+    Logons = count(),
+    Computers = make_set(Computer, 20),
+    DistinctComputers = dcount(Computer),
+    Sources = make_set(IpAddress, 10),
+    FirstSeen = min(TimeGenerated)
+    by TargetAccount, LogonTypeName
+| join kind=leftouter Known on TargetAccount
+| where isempty(KnownTypes) or not(set_has_element(KnownTypes, LogonTypeName))
+| project FirstSeen, TargetAccount, LogonTypeName, Logons, DistinctComputers, Computers, Sources
+| order by DistinctComputers desc
