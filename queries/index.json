@@ -1,5 +1,83 @@
 [
   {
+    "id": "d3e25c846e67",
+    "title": "REVIEW ONLY - Do not deploy, run, or schedule automatically.",
+    "description": "Hunting H04: Tri-Cloud Shared External IP Pivot Across GCPAuditLogs, AzureActivity & Microsoft Entra Sign-Ins Surfaces external non-RFC1918 source IPs active in GCP and simultaneously touching Azure ARM or Entra ID.",
+    "category": "Identity & Access",
+    "tags": [
+      "sentinel",
+      "azure",
+      "identity"
+    ],
+    "content": "// Source: https://github.com/davidalonsod/Dalonso-Security-Repo\n// Collected: 2026-12-10\n// KQL Library - https://github.com/sivolko/kql-library\n\nlet Lookback = 7d;\nlet GcpIpFootprint = GCPAuditLogs\n| where TimeGenerated > ago(Lookback)\n| extend SourceIp = tostring(RequestMetadata.callerIp),\n    GcpActor = tolower(coalesce(PrincipalEmail, tostring(AuthenticationInfo.principalEmail), \"\"))\n| where isnotempty(SourceIp) and isnotnull(parse_ipv4(SourceIp)) and ipv4_is_private(SourceIp) == false\n| summarize GcpEvents=count(), GcpActors=make_set(GcpActor, 8), GcpProjects=make_set(ProjectId, 8),\n    GcpMethods=make_set(MethodName, 10), GcpUserAgents=make_set(tostring(RequestMetadata.callerSuppliedUserAgent), 6)\n    by SourceIp;\nlet AzureAndEntraFootprint = union\n    (AzureActivity\n    | where TimeGenerated > ago(Lookback) and isnotempty(CallerIpAddress)\n    | project SourceIp=CallerIpAddress, MsPlane=\"AzureActivity\", MsActor=tolower(Caller), MsAction=OperationNameValue, MsOutcome=ActivityStatusValue),\n    (SigninLogs\n    | where TimeGenerated > ago(Lookback) and isnotempty(IPAddress)\n    | project SourceIp=IPAddress, MsPlane=\"EntraSigninLogs\", MsActor=tolower(UserPrincipalName), MsAction=AppDisplayName, MsOutcome=iff(ResultType == \"0\", \"Success\", ResultType)),\n    (AADServicePrincipalSignInLogs\n    | where TimeGenerated > ago(Lookback) and isnotempty(IPAddress)\n    | project SourceIp=IPAddress, MsPlane=\"EntraSpSigninLogs\", MsActor=tolower(ServicePrincipalName), MsAction=ResourceDisplayName, MsOutcome=iff(ResultType == \"0\", \"Success\", ResultType))\n| summarize MsEvents=count(), MsPlanes=make_set(MsPlane, 4), MsActors=make_set(MsActor, 8), MsActions=make_set(MsAction, 10),\n    FailedMsEvents=countif(MsOutcome !in (\"Success\", \"Succeeded\", \"Accepted\", \"0\"))\n    by SourceIp;\nGcpIpFootprint\n| join kind=inner AzureAndEntraFootprint on SourceIp\n| extend Geo = geo_info_from_ip_address(SourceIp)\n| extend Country = tostring(Geo.country), City = tostring(Geo.city)\n| project SourceIp, Country, City, GcpEvents, MsEvents, FailedMsEvents, MsPlanes,\n    GcpActors, MsActors, GcpProjects, GcpMethods, MsActions, GcpUserAgents\n| order by FailedMsEvents desc, GcpEvents desc\n| take 250",
+    "source_repo": "davidalonsod/Dalonso-Security-Repo",
+    "source_url": "https://github.com/davidalonsod/Dalonso-Security-Repo/blob/39bbd6fdf70b93a407a57bcc8f3ffbd8d919f90b/Use Cases Threat Hunting/GCP/hunting/H04-shared-external-ip-gcp-azureactivity-entra-pivot.kql",
+    "filename": "H04-shared-external-ip-gcp-azureactivity-entra-pivot.kql",
+    "collected_at": "2026-12-10T16:33:45.099794+00:00"
+  },
+  {
+    "id": "474c166d38d4",
+    "title": "REVIEW ONLY - Do not deploy, run, or schedule automatically.",
+    "description": "Hunting H09: AzureActivity ARM & GCPAuditLogs Cross-Cloud RBAC/IAM & Policy Mutation Audit Compares administrative privilege, policy, and key-vault mutations side-by-side across Azure subscriptions and GCP projects.",
+    "category": "Identity & Access",
+    "tags": [
+      "sentinel",
+      "azure",
+      "identity"
+    ],
+    "content": "// Source: https://github.com/davidalonsod/Dalonso-Security-Repo\n// Collected: 2026-12-10\n// KQL Library - https://github.com/sivolko/kql-library\n\nlet Lookback = 14d;\nlet AzureMutations = AzureActivity\n| where TimeGenerated > ago(Lookback) and CategoryValue == \"Administrative\" and ActivityStatusValue in~ (\"Succeeded\", \"Accepted\")\n| where OperationNameValue has_any (\"roleAssignments\", \"policyAssignments\", \"elevateAccess\", \"diagnosticSettings\", \"vaults\", \"managedClusters\")\n| summarize EventCount=count(), FirstSeenUtc=min(TimeGenerated), LastSeenUtc=max(TimeGenerated),\n    Scopes=make_set(SubscriptionId, 8), Operations=make_set(OperationNameValue, 12), SourceIps=make_set(CallerIpAddress, 8)\n    by Cloud=\"Azure_ARM\", Principal=tolower(Caller);\nlet GcpMutations = GCPAuditLogs\n| where TimeGenerated > ago(Lookback) and tostring(Status.code) in (\"\", \"0\", \"OK\", \"200\")\n| where ServiceName in (\"iam.googleapis.com\", \"cloudresourcemanager.googleapis.com\", \"orgpolicy.googleapis.com\", \"cloudkms.googleapis.com\", \"logging.googleapis.com\")\n    and MethodName has_any (\"SetIamPolicy\", \"Create\", \"Update\", \"Delete\", \"Patch\")\n| extend Actor = tolower(coalesce(PrincipalEmail, tostring(AuthenticationInfo.principalEmail), \"\"))\n| summarize EventCount=count(), FirstSeenUtc=min(TimeGenerated), LastSeenUtc=max(TimeGenerated),\n    Scopes=make_set(ProjectId, 8), Operations=make_set(strcat(ServiceName, \":\", MethodName), 12),\n    SourceIps=make_set(tostring(RequestMetadata.callerIp), 8)\n    by Cloud=\"GCP_ControlPlane\", Principal=Actor;\nunion AzureMutations, GcpMutations\n| where isnotempty(Principal)\n| summarize CloudsTouched=dcount(Cloud), CloudList=make_set(Cloud, 2), TotalMutations=sum(EventCount),\n    LastSeenUtc=max(LastSeenUtc), Scopes=make_set(Scopes, 10), Operations=make_set(Operations, 15),\n    SourceIps=make_set(SourceIps, 10)\n    by Principal\n| order by CloudsTouched desc, TotalMutations desc\n| take 250",
+    "source_repo": "davidalonsod/Dalonso-Security-Repo",
+    "source_url": "https://github.com/davidalonsod/Dalonso-Security-Repo/blob/39bbd6fdf70b93a407a57bcc8f3ffbd8d919f90b/Use Cases Threat Hunting/GCP/hunting/H09-azureactivity-and-gcp-rbac-iam-comparison-hunt.kql",
+    "filename": "H09-azureactivity-and-gcp-rbac-iam-comparison-hunt.kql",
+    "collected_at": "2026-12-10T16:33:44.392787+00:00"
+  },
+  {
+    "id": "f90445317fc0",
+    "title": "REVIEW ONLY - Do not deploy, run, or schedule automatically.",
+    "description": "Hunting H01: GCP <-> Microsoft Entra ID <-> AzureActivity Unified Actor Timeline Reconstructs a single human or federated principal's chronological footprint across GCP Audit/IAM, Entra Sign-In/Audit, and Azure ARM.",
+    "category": "Identity & Access",
+    "tags": [
+      "sentinel",
+      "azure",
+      "identity"
+    ],
+    "content": "// Source: https://github.com/davidalonsod/Dalonso-Security-Repo\n// Collected: 2026-12-10\n// KQL Library - https://github.com/sivolko/kql-library\n\nlet SeedPrincipalEmail = \"REPLACE_WITH_PRINCIPAL_EMAIL\";\nlet SeedProjectId = \"REPLACE_WITH_GCP_PROJECT_ID\";\nlet Lookback = 7d;\nlet IdentityMap = _GetWatchlist('GCP_EntraIdentityMap')\n| where tolower(tostring(column_ifexists(\"Verified\", \"\"))) == \"true\"\n| project GcpEmail=tolower(tostring(column_ifexists(\"GcpPrincipalEmail\", \"\"))),\n    EntraUpn=tolower(tostring(column_ifexists(\"EntraUPN\", \"\"))),\n    EntraObj=tolower(tostring(column_ifexists(\"EntraObjectId\", \"\")));\nlet MappedEntraUpns = IdentityMap\n| where SeedPrincipalEmail == \"REPLACE_WITH_PRINCIPAL_EMAIL\" or GcpEmail == tolower(SeedPrincipalEmail) or EntraUpn == tolower(SeedPrincipalEmail)\n| project EntraUpn;\nlet GcpAuditLeg = GCPAuditLogs\n| where TimeGenerated > ago(Lookback)\n| extend Actor = tolower(coalesce(PrincipalEmail, tostring(AuthenticationInfo.principalEmail), \"\")),\n    CallerIp = tostring(RequestMetadata.callerIp),\n    CallerUa = tostring(RequestMetadata.callerSuppliedUserAgent)\n| where (SeedPrincipalEmail == \"REPLACE_WITH_PRINCIPAL_EMAIL\" or Actor == tolower(SeedPrincipalEmail))\n    and (SeedProjectId == \"REPLACE_WITH_GCP_PROJECT_ID\" or ProjectId == SeedProjectId)\n| project EventTime=TimeGenerated, CloudPlane=\"GCP_AuditLogs\", ScopeId=ProjectId, Actor,\n    SourceIp=CallerIp, Operation=strcat(ServiceName, \":\", MethodName), TargetResource=GCPResourceName,\n    Outcome=iff(tostring(Status.code) in (\"\", \"0\", \"OK\", \"200\"), \"Success\", strcat(\"Error:\", tostring(Status.code))),\n    ClientContext=CallerUa;\nlet EntraSigninLeg = union\n    (SigninLogs | where TimeGenerated > ago(Lookback) | project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, ResultType, RiskLevelDuringSignIn, UserAgent),\n    (AADNonInteractiveUserSignInLogs | where TimeGenerated > ago(Lookback) | project TimeGenerated, UserPrincipalName, IPAddress, AppDisplayName, ResultType, RiskLevelDuringSignIn, UserAgent)\n| extend Actor = tolower(UserPrincipalName)\n| where SeedPrincipalEmail == \"REPLACE_WITH_PRINCIPAL_EMAIL\" or Actor == tolower(SeedPrincipalEmail) or Actor in (MappedEntraUpns)\n| project EventTime=TimeGenerated, CloudPlane=\"Entra_SignIn\", ScopeId=\"EntraTenant\", Actor,\n    SourceIp=IPAddress, Operation=strcat(\"SignIn:\", AppDisplayName), TargetResource=AppDisplayName,\n    Outcome=iff(ResultType == \"0\", strcat(\"Success (Risk:\", RiskLevelDuringSignIn, \")\"), strcat(\"Failure:\", ResultType)),\n    ClientContext=UserAgent;\nlet EntraAuditLeg = AuditLogs\n| where TimeGenerated > ago(Lookback)\n| extend Actor = tolower(tostring(InitiatedBy.user.userPrincipalName)),\n    CallerIp = tostring(InitiatedBy.user.ipAddress),\n    TargetName = tostring(TargetResources[0].displayName)\n| where SeedPrincipalEmail == \"REPLACE_WITH_PRINCIPAL_EMAIL\" or Actor == tolower(SeedPrincipalEmail) or Actor in (MappedEntraUpns)\n| project EventTime=TimeGenerated, CloudPlane=\"Entra_AuditLogs\", ScopeId=\"EntraTenant\", Actor,\n    SourceIp=CallerIp, Operation=OperationName, TargetResource=TargetName, Outcome=Result, ClientContext=Category;\nlet AzureArmLeg = AzureActivity\n| where TimeGenerated > ago(Lookback)\n| extend Actor = tolower(Caller)\n| where SeedPrincipalEmail == \"REPLACE_WITH_PRINCIPAL_EMAIL\" or Actor == tolower(SeedPrincipalEmail) or Actor in (MappedEntraUpns)\n| project EventTime=TimeGenerated, CloudPlane=\"Azure_ARM_Activity\", ScopeId=SubscriptionId, Actor,\n    SourceIp=CallerIpAddress, Operation=OperationNameValue, TargetResource=_ResourceId,\n    Outcome=ActivityStatusValue, ClientContext=CategoryValue;\nunion GcpAuditLeg, EntraSigninLeg, EntraAuditLeg, AzureArmLeg\n| where isnotempty(Actor)\n| order by EventTime desc\n| take 500",
+    "source_repo": "davidalonsod/Dalonso-Security-Repo",
+    "source_url": "https://github.com/davidalonsod/Dalonso-Security-Repo/blob/39bbd6fdf70b93a407a57bcc8f3ffbd8d919f90b/Use Cases Threat Hunting/GCP/hunting/H01-gcp-entra-azureactivity-actor-timeline.kql",
+    "filename": "H01-gcp-entra-azureactivity-actor-timeline.kql",
+    "collected_at": "2026-12-10T16:33:43.496129+00:00"
+  },
+  {
+    "id": "a46a6a0e8944",
+    "title": "Detect when a user is added and removed from an Azure AD role within a short time frame",
+    "description": "Detect when a user is added and removed from an Azure AD role within a short time frame",
+    "category": "Identity & Access",
+    "tags": [
+      "sentinel",
+      "identity"
+    ],
+    "content": "// Source: https://github.com/reprise99/Sentinel-Queries\n// Collected: 2026-12-10\n// KQL Library - https://github.com/sivolko/kql-library\n\nlet timerange=7d;\nlet timeframe=4h;\nAuditLogs\n| where TimeGenerated > ago (timerange)\n| where OperationName == \"Add member to role\"\n| where Result == \"success\"\n//Exclude role additions from Azure AD PIM\n| where Identity <> \"MS-PIM\"\n| extend User = tostring(TargetResources[0].userPrincipalName)\n| extend Role = tostring(parse_json(tostring(parse_json(tostring(TargetResources[0].modifiedProperties))[1].newValue)))\n| extend UserWhoAdded = tostring(parse_json(tostring(InitiatedBy.user)).userPrincipalName)\n| project TimeAdded=TimeGenerated, User, Role, UserWhoAdded\n| join kind=inner (\n    AuditLogs\n    | where TimeGenerated > ago (timerange)\n    | where OperationName == \"Remove member from role\"\n    //Exclude role removals from Azure AD PIM\n    | where Result == \"success\"\n    | where Identity <> \"MS-PIM\"\n    | extend User = tostring(TargetResources[0].userPrincipalName)\n    | extend Role = tostring(parse_json(tostring(parse_json(tostring(TargetResources[0].modifiedProperties))[1].oldValue)))\n    | extend UserWhoRemoved = tostring(parse_json(tostring(InitiatedBy.user)).userPrincipalName)\n    | project TimeRemoved=TimeGenerated, User, Role, UserWhoRemoved\n    )\n    on User, Role\n| extend ['Time User Held Role'] = TimeRemoved - TimeAdded\n| where ['Time User Held Role'] < ['timeframe']\n| project\n    TimeAdded,\n    TimeRemoved,\n    ['Time User Held Role'],\n    User,\n    Role,\n    UserWhoAdded,\n    UserWhoRemoved",
+    "source_repo": "reprise99/Sentinel-Queries",
+    "source_url": "https://github.com/reprise99/Sentinel-Queries/blob/a107185e3a72cd2414f804419fcbdb930e2b2c3a/Azure Active Directory/Audit-UserAddedandRemovedfromRole.kql",
+    "filename": "Audit-UserAddedandRemovedfromRole.kql",
+    "collected_at": "2026-12-10T16:33:24.044974+00:00"
+  },
+  {
+    "id": "cc9a1a2cb697",
+    "title": "Query to find applications that have had application permissions granted to them",
+    "description": "Query to find applications that have had application permissions granted to them",
+    "category": "Identity & Access",
+    "tags": [
+      "sentinel",
+      "identity"
+    ],
+    "content": "// Source: https://github.com/reprise99/Sentinel-Queries\n// Collected: 2026-12-10\n// KQL Library - https://github.com/sivolko/kql-library\n\nAuditLogs\n| where OperationName has \"Add app role assignment to service principal\"\n| extend UpdatedPermission = tostring(parse_json(tostring(parse_json(tostring(TargetResources[0].modifiedProperties))[1].newValue)))\n| extend AppName = tostring(parse_json(tostring(parse_json(tostring(TargetResources[0].modifiedProperties))[4].newValue)))\n| extend User = tostring(parse_json(tostring(InitiatedBy.user)).userPrincipalName)\n| extend AppId = tostring(TargetResources[1].id)\n| project TimeGenerated, OperationName, UpdatedPermission, AppName, AppId, User",
+    "source_repo": "reprise99/Sentinel-Queries",
+    "source_url": "https://github.com/reprise99/Sentinel-Queries/blob/a107185e3a72cd2414f804419fcbdb930e2b2c3a/Azure Active Directory/OAuth-ApplicationPermissionsGrant.kql",
+    "filename": "OAuth-ApplicationPermissionsGrant.kql",
+    "collected_at": "2026-12-10T16:33:23.289816+00:00"
+  },
+  {
     "id": "5c1204f3d60e",
     "title": "Indicator sweep with the agentic watchlist",
     "description": "Agentic attack detections by ThreatDefence (MAPTA). Source: https://github.com/ThreatDefence/agentic-attack-detections ATT&CK: T1059.006 (Command and Scripting Interpreter: Python), T1595.002 (Active Scanning: Vulnerability Scanning) Upload feeds/sentinel-watchlist.csv as a Microsoft Sentinel watchlist with the alias AGENTIC_IOCs and the search key \"value\". MAPTA has no addresses or user agents of its own: its rows are file names, the sandbox command and prompt text, so this sweep looks in process command lines, file paths and proxy URLs.",
