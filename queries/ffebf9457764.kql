@@ -1,0 +1,15 @@
+// Source: https://github.com/ThreatDefence/agentic-attack-detections
+// Collected: 2026-12-13
+// KQL Library - https://github.com/sivolko/kql-library
+
+let Window = 30d;
+union isfuzzy=true
+    (W3CIISLog | where TimeGenerated > ago(Window)
+        | where csUriQuery has "clpzhost=" or csUriStem has "/clpz-" or csUriQuery has_any ("clpztest1", "clpzcloak", "clpzPP9x", "clpzPlainChallenge123456789", "clpzXX7k")
+        | summarize Requests=count(), Samples=make_set(strcat(csUriStem, "?", csUriQuery), 10), Timestamp=min(TimeGenerated) by Src=cIP, Target=csHost
+        | project Timestamp, Source="W3CIISLog", Src, Target, Signal="CLPZ URI marker", Detail=strcat(Requests, " requests, ", tostring(Samples))),
+    (CommonSecurityLog | where TimeGenerated > ago(Window)
+        | where RequestURL has "clpzhost=" or RequestURL has "/clpz-" or RequestURL has_any ("clpztest1", "clpzcloak", "clpzPP9x", "clpzPlainChallenge123456789", "clpzXX7k")
+        | summarize Requests=count(), Samples=make_set(RequestURL, 10), Timestamp=min(TimeGenerated) by Src=SourceIP, Target=DestinationHostName
+        | project Timestamp, Source="CommonSecurityLog", Src, Target, Signal="CLPZ URI marker", Detail=strcat(Requests, " requests, ", tostring(Samples)))
+| order by Timestamp desc

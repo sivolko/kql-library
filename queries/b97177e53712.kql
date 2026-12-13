@@ -1,0 +1,16 @@
+// Source: https://github.com/ThreatDefence/agentic-attack-detections
+// Collected: 2026-12-13
+// KQL Library - https://github.com/sivolko/kql-library
+
+let Window = 30d;
+union isfuzzy=true
+    (W3CIISLog | where TimeGenerated > ago(Window)
+        | extend UA = replace_string(csUserAgent, "+", " ")
+        | where UA startswith "CLPZ-" or UA startswith "clpz-" or UA contains "github.com/clpzbug/clpzcode"
+        | summarize Requests=count(), UserAgents=make_set(UA, 10), Paths=dcount(csUriStem), Samples=make_set(csUriStem, 10), Timestamp=min(TimeGenerated) by Src=cIP, Target=csHost
+        | project Timestamp, Source="W3CIISLog", Src, Target, Signal="CLPZ user agent", Detail=strcat(Requests, " requests, ", tostring(UserAgents), ", paths ", tostring(Samples))),
+    (CommonSecurityLog | where TimeGenerated > ago(Window)
+        | where RequestClientApplication startswith "CLPZ-" or RequestClientApplication startswith "clpz-" or RequestClientApplication contains "github.com/clpzbug/clpzcode"
+        | summarize Requests=count(), UserAgents=make_set(RequestClientApplication, 10), Timestamp=min(TimeGenerated) by Src=SourceIP, Target=DestinationHostName
+        | project Timestamp, Source="CommonSecurityLog", Src, Target, Signal="CLPZ user agent", Detail=strcat(Requests, " requests, ", tostring(UserAgents)))
+| order by Timestamp desc
